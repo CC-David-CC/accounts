@@ -81,7 +81,7 @@ class CreditLifetime:
             self.ledger.signup(subject)
             db.execute(f"UPDATE {TABLE} SET signup_pending=0 WHERE subject=?", (subject,))
 
-    def timing(self, subject, *, available=None):
+    def timing(self, subject, *, available=None, schedule_state="scheduled"):
         with self.transaction() as db:
             row = db.execute(
                 f"""SELECT lifetime.paid_through,
@@ -90,12 +90,15 @@ class CreditLifetime:
             ).fetchone()
         if row is None:
             raise ValueError("Account credit lifetime is unavailable.")
+        paid_through, retained = row
+        result = {"paidThrough": paid_through, "retained": bool(retained), "nextCleanup": None,
+                  "nextRenewal": None, "renewalPrice": RENEWAL_PRICE, "scheduleState": schedule_state}
+        if schedule_state != "scheduled":
+            return result
         now = int(self.clock())
         next_cleanup = (now // PERIOD + 1) * PERIOD
-        next_renewal = max(next_cleanup, ((row[0] + PERIOD - 1) // PERIOD) * PERIOD)
-        paid_through, retained = row
-        result = {"paidThrough": paid_through, "retained": bool(retained), "nextCleanup": next_cleanup,
-                  "nextRenewal": None if retained else next_renewal, "renewalPrice": RENEWAL_PRICE}
+        next_renewal = max(next_cleanup, ((paid_through + PERIOD - 1) // PERIOD) * PERIOD)
+        result.update(nextCleanup=next_cleanup, nextRenewal=None if retained else next_renewal)
         if available is not None and not retained:
             renewals = available // RENEWAL_PRICE
             paid_estimate = next_renewal + renewals * PERIOD if renewals else paid_through
