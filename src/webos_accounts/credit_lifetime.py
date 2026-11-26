@@ -4,9 +4,9 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import time
+from webos_ledger.ledger import RENEWAL_PRICE
 
 PERIOD = 4 * 60 * 60
-RENEWAL_PRICE = 200
 TABLE = "account_credit_lifetime"
 TRIGGER = "account_credit_on_insert"
 RETENTION_GUARD = "account_credit_retention_guard"
