@@ -7,6 +7,7 @@ import time
 from webos_ledger.ledger import RENEWAL_PRICE
 
 PERIOD = 4 * 60 * 60
+LAST_ESTIMATE = 253402300799  # 9999-12-31T23:59:59Z
 TABLE = "account_credit_lifetime"
 TRIGGER = "account_credit_on_insert"
 RETENTION_GUARD = "account_credit_retention_guard"
@@ -80,7 +81,7 @@ class CreditLifetime:
             self.ledger.signup(subject)
             db.execute(f"UPDATE {TABLE} SET signup_pending=0 WHERE subject=?", (subject,))
 
-    def timing(self, subject):
+    def timing(self, subject, *, available=None):
         with self.transaction() as db:
             row = db.execute(
                 f"""SELECT lifetime.paid_through,
@@ -92,8 +93,14 @@ class CreditLifetime:
         now = int(self.clock())
         next_cleanup = (now // PERIOD + 1) * PERIOD
         next_renewal = max(next_cleanup, ((row[0] + PERIOD - 1) // PERIOD) * PERIOD)
-        return {"paidThrough": row[0], "retained": bool(row[1]), "nextCleanup": next_cleanup,
-                "nextRenewal": None if row[1] else next_renewal, "renewalPrice": RENEWAL_PRICE}
+        paid_through, retained = row
+        result = {"paidThrough": paid_through, "retained": bool(retained), "nextCleanup": next_cleanup,
+                  "nextRenewal": None if retained else next_renewal, "renewalPrice": RENEWAL_PRICE}
+        if available is not None and not retained:
+            renewals = available // RENEWAL_PRICE
+            paid_estimate = next_renewal + renewals * PERIOD if renewals else paid_through
+            result["estimatedPaidThrough"] = paid_estimate if paid_estimate <= LAST_ESTIMATE else None
+        return result
 
     @staticmethod
     def due(db, now):
