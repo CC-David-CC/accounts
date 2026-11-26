@@ -460,9 +460,14 @@ class AccountManagement:
                     revoke_sessions(db, target)
                 if op == "retention":
                     if enabled:
-                        db.execute(
-                            "INSERT OR IGNORE INTO am_retained VALUES(?)", (target,)
-                        )
+                        try:
+                            db.execute(
+                                "INSERT OR IGNORE INTO am_retained VALUES(?)", (target,)
+                            )
+                        except sqlite3.IntegrityError as exc:
+                            if str(exc) == "Account renewal decision is pending":
+                                raise ManagementError("Account renewal is still being resolved") from None
+                            raise
                     else:
                         db.execute("DELETE FROM am_retained WHERE subject=?", (target,))
                 if op == "mail":
