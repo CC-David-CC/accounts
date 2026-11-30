@@ -1,0 +1,9 @@
+BEGIN;
+GRANT USAGE ON SCHEMA webos_mail,webos_management TO :"mail_role";
+GRANT SELECT ON webos_mail.accounts,webos_mail.account_policy,webos_management.am_retiring,
+    webos_management.am_requested_mail TO :"mail_role";
+GRANT SELECT,INSERT ON webos_management.am_mail_binding,webos_management.am_mail_projected TO :"mail_role";
+GRANT SELECT,INSERT,DELETE ON webos_management.am_mail_creating,webos_management.am_applied_mail TO :"mail_role";
+GRANT EXECUTE ON FUNCTION webos_mail.pending_retirements(),webos_mail.finish_retirement(text) TO :"mail_role";
+GRANT SELECT ON webos_management.am_mail_projected,webos_management.am_applied_mail TO :"management_role";
+COMMIT;

@@ -1,0 +1,43 @@
+-- Run as the migration operator with the two actual service-role names.
+BEGIN;
+SELECT 'user:'||gen_random_uuid() AS owner, 'user:'||gen_random_uuid() AS worker \gset
+INSERT INTO webos_identity.account(subject,username,password_hash,created)
+SELECT s,'qa'||left(replace(substr(s,6),'-',''),24),'synthetic-unusable-hash',0
+FROM (VALUES (:'owner'),(:'worker')) AS f(s);
+CREATE FUNCTION pg_temp.require(result boolean, label text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN IF result IS DISTINCT FROM true THEN RAISE EXCEPTION 'Failed: %',label; END IF; END $$;
+SET LOCAL ROLE :"mail_role";
+SELECT pg_temp.require(NOT has_schema_privilege(current_user,'webos_identity','USAGE')
+    AND NOT has_table_privilege(current_user,'webos_management.am_requested_mail','UPDATE,INSERT,DELETE')
+    AND NOT has_table_privilege(current_user,'webos_mail.retirement','INSERT,DELETE'), 'worker privileges');
+INSERT INTO webos_management.am_mail_creating VALUES(:'owner');
+INSERT INTO webos_management.am_mail_binding VALUES(:'owner','fixture-'||:'owner'),(:'worker','fixture-'||:'worker');
+INSERT INTO webos_management.am_mail_projected VALUES(:'owner'),(:'worker');
+INSERT INTO webos_management.am_applied_mail VALUES(:'owner','mailbox'),(:'owner','receive_external');
+DELETE FROM webos_management.am_mail_creating WHERE subject=:'owner';
+SET LOCAL ROLE :"management_role";
+SELECT pg_temp.require((SELECT count(*)=2 FROM webos_management.am_applied_mail WHERE subject=:'owner')
+    AND (SELECT count(*)=0 FROM webos_management.am_applied_mail WHERE subject=:'worker')
+    AND EXISTS(SELECT FROM webos_management.am_mail_projected WHERE subject=:'worker'),
+    'separate applied rights and an acknowledged empty projection');
+RESET ROLE;
+UPDATE webos_identity.account SET disabled=true WHERE subject=:'owner';
+INSERT INTO webos_management.am_retiring VALUES(:'owner');
+SET LOCAL ROLE :"mail_role";
+SELECT pg_temp.require((SELECT count(*)=1 FROM webos_mail.pending_retirements() WHERE subject=:'owner')
+    AND NOT EXISTS(SELECT FROM webos_mail.pending_retirements() WHERE subject=:'worker'), 'withdrawal scoped to retiring subject');
+SELECT webos_mail.finish_retirement(:'owner');
+SELECT webos_mail.finish_retirement(:'owner');
+SELECT pg_temp.require(NOT EXISTS(SELECT FROM webos_mail.pending_retirements() WHERE subject=:'owner')
+    AND NOT EXISTS(SELECT FROM webos_management.am_mail_binding WHERE subject=:'owner')
+    AND EXISTS(SELECT FROM webos_management.am_mail_binding WHERE subject=:'worker'), 'repeat acknowledgement and isolation');
+SELECT set_config('test.mail_worker',:'worker',true) \g /dev/null
+DO $$ BEGIN
+    BEGIN
+        PERFORM webos_mail.finish_retirement(current_setting('test.mail_worker'));
+        RAISE EXCEPTION 'Active subject mailbox removal unexpectedly succeeded';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+END $$;
+ROLLBACK;
+\echo Scoped mail projection, independent rights, retirement retry and active-account denial passed

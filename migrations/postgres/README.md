@@ -78,3 +78,20 @@ Configure the gateway with `WEBOS_CREDIT_RENEWAL=1` and its accepted PostgreSQL
 issuer and Ledger services. The timer has a separate `WEBOS_POSTGRES_RENEWAL_SERVICE`.
 Its preview is read-only. Reset processes each due period independently and
 reports any deferred decision or outstanding service cleanup for retry.
+# Mail policy projection
+
+The WebOS subject and the provider account ID are both candidate keys of a
+mailbox binding. Requested settings and applied settings each use the pair of
+subject and setting as their key. The two sets can change independently.
+A projection marker distinguishes an applied empty set from an unacknowledged
+projection. A creation journal tracks a provider allocation before the binding
+commits. Mail retirement is a separate acknowledgement keyed by immutable subject.
+Joining the binding to each set separately reconstructs it without pairing every
+request with every applied setting. Provider credential material stays in the
+existing operator credential store.
+
+Migrations 011 and 012 expose this projection to the mail worker without
+granting login or password access. Account Management can inspect applied
+settings. The worker serializes with management and retirement. The separate
+mail receipt is committed after the provider acknowledges withdrawal.
+Run `tests/postgres_mail_control.psql` with the scoped mail and management roles.
