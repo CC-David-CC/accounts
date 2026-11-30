@@ -5,6 +5,7 @@ import secrets
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -134,3 +135,70 @@ class PostgresHTTPTests(unittest.TestCase):
                    has_table_privilege('webos_identity.account','DELETE')
         """).fetchone()
         self.assertEqual(result, (False, False, False, False))
+
+    @unittest.skipUnless(os.getenv('WEBOS_TEST_MANAGEMENT_SERVICE'), 'requires a scoped management fixture')
+    def test_subject_permissions_reset_revocation_and_suspension(self):
+        import psycopg
+        from webos_accounts import Config
+        from webos_accounts.management import ManagementError
+        from webos_accounts.postgres import PostgresAccountsService
+        from webos_accounts.postgres_management import PostgresAccountManagement
+
+        fixture = json.loads(Path(os.environ['WEBOS_TEST_ADMIN_FIXTURE']).read_text())
+        service = os.environ['WEBOS_TEST_MANAGEMENT_SERVICE']
+        issuer = PostgresAccountsService(Config(self.state, self.public, origin=self.origin), pg_service=self.service)
+        management = PostgresAccountManagement(issuer, service)
+
+        def login(username, password, operation):
+            code, result = self.signed('/api/v1/auth', dict(username=username, password=password, operation=operation))
+            self.assertEqual(code, 200)
+            identity = result['identity']
+            return result, SimpleNamespace(sub=identity['sub'], sid=identity['sid'], kind=identity['kind'],
+                                           deadline=result['expires_at'])
+
+        def call(actor, operation, **parameters):
+            return management.dispatch(actor, dict(resource='account-management', operation=operation, **parameters))
+
+        admin_session, admin = login(fixture['username'], fixture['password'], 'signin')
+        entry, member = login(self.name, self.password, 'register')
+        with psycopg.connect(service=service) as db:
+            scoped = db.execute("""
+                SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole,
+                       NOT has_table_privilege('webos_management.am_membership','INSERT'),
+                       NOT has_schema_privilege('webos_management','CREATE'),
+                       NOT has_table_privilege('webos_identity.account','DELETE')
+                FROM pg_roles WHERE rolname=current_user
+            """).fetchone()
+            self.assertEqual(scoped, (True, True, True, True))
+        self.assertIn('users.suspend', call(admin, 'self')['permissions'])
+        self.assertEqual(call(member, 'self')['permissions'], [])
+        self.assertEqual(call(admin, 'search', query=self.name)['users'], [{'username': self.name, 'subject': member.sub}])
+        self.assertEqual(call(admin, 'search', query='%')['users'], [])
+        self.assertEqual(call(admin, 'inspect', target=member.sub)['requestedMail'], ['mailbox','receive_external'])
+        with self.assertRaisesRegex(ManagementError, 'Permission denied'):
+            call(member, 'suspend', target=admin.sub, enabled=True)
+        self.assertTrue(call(admin, 'suspend', target=member.sub, enabled=True)['suspended'])
+        self.assertEqual(self.signed('/api/v1/renew', {}, entry)[0], 401)
+        self.assertEqual(self.auth('signin', self.password)[0], 401)
+        with self.assertRaisesRegex(ManagementError, 'Session ended'):
+            call(member, 'self')
+        self.assertFalse(call(admin, 'suspend', target=member.sub, enabled=False)['suspended'])
+        self.assertEqual(self.signed('/api/v1/renew', {}, entry)[0], 401)
+        fresh, relogged = login(self.name, self.password, 'signin')
+        self.assertEqual(relogged.sub, member.sub)
+        self.assertEqual(call(relogged, 'self')['username'], self.name)
+        code = call(admin, 'issue-reset', target=member.sub)['code']
+        new_password = secrets.token_urlsafe(18)
+        self.assertEqual(management.redeem(code, new_password), {'signInAgain': True})
+        with self.assertRaisesRegex(ManagementError, 'Invalid or expired'):
+            management.redeem(code, self.password)
+        self.assertEqual(self.auth('signin', self.password)[0], 401)
+        self.stop()
+        self.start()
+        self.assertEqual(self.signed('/api/v1/renew', {}, fresh)[0], 401)
+        new, principal = login(self.name, new_password, 'signin')
+        self.assertEqual(principal.sub, member.sub)
+        self.assertEqual(self.signed('/api/v1/logout', {}, new)[0], 200)
+        self.assertEqual(self.signed('/api/v1/logout', {}, admin_session)[0], 200)
+        self.assertEqual(self.signed('/api/v1/auth', dict(username='support', password=self.password,
+                                                         operation='register'))[0], 400)

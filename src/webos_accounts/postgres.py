@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
-from psycopg.errors import LockNotAvailable, QueryCanceled, UniqueViolation
+from psycopg.errors import CheckViolation, LockNotAvailable, QueryCanceled, UniqueViolation
 
 from . import jose
 from .policy_service import Service
@@ -87,6 +87,10 @@ class PostgresAccountsService(Service):
                     INSERT INTO webos_identity.account(subject, username, password_hash, created)
                     VALUES (%s,%s,%s,%s)
                 """, (subject, username, self.passwords.hash(password), self.now()))
+            except CheckViolation as error:
+                if error.diag.constraint_name != 'webos_reserved_username':
+                    raise
+                raise Failure(400, 'Username unavailable') from None
             except UniqueViolation:
                 raise Failure(400, 'Username unavailable') from None
             return subject, username, 0

@@ -1,0 +1,20 @@
+-- Set owner_subject to the immutable, independently verified registered subject.
+BEGIN;
+SELECT set_config('webos.bootstrap_subject', :'owner_subject', true);
+DO $bootstrap$
+DECLARE
+    owner_subject text := current_setting('webos.bootstrap_subject');
+BEGIN
+    LOCK TABLE webos_management.am_bootstrap IN EXCLUSIVE MODE;
+    IF EXISTS (SELECT FROM webos_management.am_bootstrap WHERE initial_subject=owner_subject) THEN RETURN; END IF;
+    IF EXISTS (SELECT FROM webos_management.am_bootstrap) THEN RAISE EXCEPTION 'Management already bootstrapped'; END IF;
+    PERFORM FROM webos_identity.account WHERE subject=owner_subject AND NOT disabled FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Verify an active immutable bootstrap subject'; END IF;
+    INSERT INTO webos_management.am_bootstrap(initial_subject) VALUES(owner_subject);
+    INSERT INTO webos_management.am_membership VALUES(owner_subject,'administrator'),(owner_subject,'moderator');
+    INSERT INTO webos_management.am_retained VALUES(owner_subject);
+    INSERT INTO webos_management.am_audit(at,actor,target,operation,outcome)
+        VALUES(extract(epoch from clock_timestamp())::bigint,'operator',owner_subject,'bootstrap','ok');
+END;
+$bootstrap$;
+COMMIT;

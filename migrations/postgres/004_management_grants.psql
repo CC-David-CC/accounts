@@ -1,0 +1,19 @@
+-- management_role is the backend-only management connection, separate from the issuer login.
+BEGIN;
+GRANT USAGE ON SCHEMA webos_identity, webos_management TO :"management_role";
+GRANT SELECT (subject, username, disabled, generation, password_hash),
+      UPDATE (disabled, generation, password_hash) ON webos_identity.account TO :"management_role";
+GRANT SELECT (subject, sid, deadline, token_digest, account_generation), DELETE
+    ON webos_identity.registered_session TO :"management_role";
+GRANT SELECT ON webos_management.accounts, webos_management.account_policy,
+    webos_management.am_membership, webos_management.am_role_permission, webos_management.am_retiring
+    TO :"management_role";
+GRANT UPDATE (password_hash) ON webos_management.accounts TO :"management_role";
+GRANT UPDATE (disabled,generation) ON webos_management.account_policy TO :"management_role";
+GRANT SELECT, INSERT, DELETE ON webos_management.am_retained, webos_management.am_requested_mail
+    TO :"management_role";
+GRANT SELECT, INSERT, UPDATE, DELETE ON webos_management.am_reset_code, webos_management.am_avatar
+    TO :"management_role";
+GRANT INSERT (at,actor,target,operation,outcome) ON webos_management.am_audit TO :"management_role";
+GRANT SELECT ON webos_identity.authority TO :"management_role";
+COMMIT;

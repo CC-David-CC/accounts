@@ -167,7 +167,7 @@ def migrate(path, owner, retained=(), pilots=()):
             "INSERT INTO am_requested_mail SELECT subject, name FROM accounts CROSS JOIN am_mail_setting WHERE name IN ('mailbox','receive_external')"
         )
         db.executemany(
-            "INSERT OR IGNORE INTO am_requested_mail VALUES(?,?)",
+            "INSERT INTO am_requested_mail VALUES(?,?) ON CONFLICT(subject,setting) DO NOTHING",
             [(sub, setting) for sub in set(pilots) for setting in MAIL],
         )
         db.executemany(
@@ -194,15 +194,7 @@ def account(db, subject):
     ).fetchone()
     if row is None:
         raise ManagementError("Account is unavailable")
-    return row
-
-
-def change_password(db, subject, encoded):
-    validate_stored_hash(encoded)
-    db.execute(
-        "UPDATE accounts SET password_hash=? WHERE subject=?", (encoded, subject)
-    )
-    revoke_sessions(db, subject)
+    return dict(zip(("username", "subject", "disabled", "generation"), row))
 
 
 def revoke_sessions(db, subject):
@@ -216,6 +208,14 @@ def revoke_sessions(db, subject):
     db.execute("DELETE FROM am_reset_code WHERE subject=?", (subject,))
 
 
+def change_password(db, subject, encoded, revoke=revoke_sessions):
+    validate_stored_hash(encoded)
+    db.execute(
+        "UPDATE accounts SET password_hash=? WHERE subject=?", (encoded, subject)
+    )
+    revoke(db, subject)
+
+
 def require_password(value):
     if not valid_password(value):
         raise ManagementError("Use 4–32 characters without control characters")
@@ -224,9 +224,13 @@ def require_password(value):
 class AccountManagement:
     def __init__(self, issuer, chat=None, mail=None):
         self.issuer = issuer
-        self.path = issuer.db
         self.chat = chat
         self.mail = mail
+
+    def transaction(self, write=True):
+        return transaction(self.issuer.db, write)
+
+    revoke_sessions = staticmethod(revoke_sessions)
 
     @contextmanager
     def password_slot(self):
@@ -327,7 +331,7 @@ class AccountManagement:
             raise ManagementError("Invalid account")
         # Chat is already the canonical display name store and checks this same live session.
         if op == "display-name":
-            with transaction(self.path, False) as db:
+            with self.transaction(False) as db:
                 self.authorize(db, principal)
             if not self.chat:
                 raise ManagementError("Shared profile is unavailable")
@@ -346,7 +350,7 @@ class AccountManagement:
         denied = None
         with (
             self.password_slot() if op == "password" else nullcontext(),
-            transaction(self.path, op not in ("self", "search", "inspect")) as db,
+            self.transaction(op not in ("self", "search", "inspect")) as db,
         ):
             self.authorize(db, principal)
             needed = {
@@ -390,10 +394,10 @@ class AccountManagement:
                 if not isinstance(query, str) or not 1 <= len(query.strip()) <= 28:
                     raise ManagementError("Enter part of a username")
                 rows = db.execute(
-                    "SELECT username,subject FROM accounts WHERE instr(username,?)>0 ORDER BY username LIMIT 30",
-                    (query.strip().lower(),),
+                    "SELECT username,subject FROM accounts WHERE username LIKE ? ESCAPE '!' ORDER BY username LIMIT 30",
+                    ("%" + query.strip().lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%",),
                 )
-                return {"users": [dict(row) for row in rows]}
+                return {"users": [{"username": row[0], "subject": row[1]} for row in rows]}
             elif op == "inspect":
                 return self.target_view(db, target)
             elif op == "avatar":
@@ -427,7 +431,7 @@ class AccountManagement:
                     self.issuer.passwords.verify(encoded, req["current"])
                 except VerifyMismatchError:
                     raise ManagementError("Current password is incorrect") from None
-                change_password(db, target, self.issuer.passwords.hash(req["password"]))
+                change_password(db, target, self.issuer.passwords.hash(req["password"]), self.revoke_sessions)
                 audit(db, principal.sub, target, op)
                 return {"signInAgain": True}
             else:
@@ -457,12 +461,12 @@ class AccountManagement:
                         "UPDATE account_policy SET disabled=? WHERE subject=?",
                         (enabled, target),
                     )
-                    revoke_sessions(db, target)
+                    self.revoke_sessions(db, target)
                 if op == "retention":
                     if enabled:
                         try:
                             db.execute(
-                                "INSERT OR IGNORE INTO am_retained VALUES(?)", (target,)
+                                "INSERT INTO am_retained VALUES(?) ON CONFLICT(subject) DO NOTHING", (target,)
                             )
                         except sqlite3.IntegrityError as exc:
                             if str(exc) == "Account renewal decision is pending":
@@ -476,7 +480,7 @@ class AccountManagement:
                         raise ManagementError("Unknown mail setting")
                     if enabled:
                         db.execute(
-                            "INSERT OR IGNORE INTO am_requested_mail VALUES(?,?)",
+                            "INSERT INTO am_requested_mail VALUES(?,?) ON CONFLICT(subject,setting) DO NOTHING",
                             (target, setting),
                         )
                     else:
@@ -501,21 +505,21 @@ class AccountManagement:
             raise ManagementError("Invalid or expired reset code")
         # Check the high-entropy ticket before occupying an Argon2 slot.
         digest = hashlib.sha256(code.encode()).digest()
-        with transaction(self.path, False) as db:
+        with self.transaction(False) as db:
             if not db.execute(
                 "SELECT 1 FROM am_reset_code WHERE digest=? AND expires>?",
                 (digest, self.issuer.now()),
             ).fetchone():
                 raise ManagementError("Invalid or expired reset code")
-        with self.password_slot(), transaction(self.path) as db:
+        with self.password_slot(), self.transaction() as db:
             row = db.execute(
                 """SELECT r.subject FROM am_reset_code r JOIN account_policy p USING(subject)
-                WHERE digest=? AND expires>? AND r.generation=p.generation AND p.disabled=0""",
+                WHERE digest=? AND expires>? AND r.generation=p.generation AND NOT p.disabled""",
                 (digest, self.issuer.now()),
             ).fetchone()
             if not row:
                 raise ManagementError("Invalid or expired reset code")
-            change_password(db, row[0], self.issuer.passwords.hash(password))
+            change_password(db, row[0], self.issuer.passwords.hash(password), self.revoke_sessions)
             audit(db, row[0], row[0], "redeem-reset")
         return {"signInAgain": True}
 
@@ -550,7 +554,7 @@ def main():
                 "INSERT OR IGNORE INTO am_membership VALUES(?,?)",
                 (args.subject, args.role),
             )
-            db.execute("INSERT OR IGNORE INTO am_retained VALUES(?)", (args.subject,))
+            db.execute("INSERT INTO am_retained VALUES(?) ON CONFLICT(subject) DO NOTHING", (args.subject,))
         else:
             if (
                 args.role == "administrator"
