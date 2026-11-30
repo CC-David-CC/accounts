@@ -88,6 +88,18 @@ class PostgresHTTPTests(IssuerHTTPClient, unittest.TestCase):
         self.addCleanup(self.stop)
         self.start()
 
+    def test_signin_while_the_existing_session_reads_the_same_account(self):
+        code, first = self.auth('register', self.password)
+        self.assertEqual(code, 200)
+        subject = first['identity']['sub']
+        with self.db.transaction():
+            self.db.execute('SELECT subject FROM webos_identity.account WHERE subject=%s FOR SHARE', (subject,)).fetchone()
+            code, second = self.auth('signin', self.password)
+            self.assertEqual(code, 200)
+            self.assertEqual(second['identity']['sub'], subject)
+            self.assertNotEqual(second['identity']['sid'], first['identity']['sid'])
+            self.assertEqual(self.auth('signin', self.password + 'x')[0], 401)
+
     def test_registered_account_restart_guest_lifetime_and_logout(self):
         self.assertEqual(self.auth('signin', self.password)[0], 401)
         code, registered = self.auth('register', self.password)

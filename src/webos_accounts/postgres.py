@@ -69,9 +69,11 @@ class PostgresAccountsService(Service):
         with self.transaction() as db:
             # Serialize attempts for the same name, including a name that does not yet exist.
             db.execute('SELECT pg_advisory_xact_lock(4817, hashtext(%s))', (username,))
+            # Password verification can share the account row with an active Files reader.
+            # Policy and password changes still conflict with this lock until verification finishes.
             row = db.execute("""
                 SELECT subject, password_hash, disabled, generation
-                  FROM webos_identity.account WHERE username=%s FOR UPDATE
+                  FROM webos_identity.account WHERE username=%s FOR SHARE
             """, (username,)).fetchone()
             if row:
                 subject, encoded, disabled, generation = row
