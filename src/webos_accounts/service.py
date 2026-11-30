@@ -66,13 +66,15 @@ class Service:
             fd=os.open(key_path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
             with os.fdopen(fd,'wb') as out:out.write(raw)
         self.jwk=jose.public_jwk(self.key);self.kid=jose.thumbprint(self.jwk)[:24]
+        self.initialize_registry()
+        self.passwords=PasswordHasher(time_cost=3,memory_cost=65536,parallelism=1,hash_len=32,salt_len=16)
+        self.hash_slots=threading.BoundedSemaphore(2)
+    def initialize_registry(self):
         self.db=self.state_root/'accounts.sqlite3'
         with closing(sqlite3.connect(self.db)) as db:
             db.execute('CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY, subject TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created INTEGER NOT NULL)')
             db.commit()
         os.chmod(self.db,0o600)
-        self.passwords=PasswordHasher(time_cost=3,memory_cost=65536,parallelism=1,hash_len=32,salt_len=16)
-        self.hash_slots=threading.BoundedSemaphore(2)
     def now(self):return int(self.clock())
     def cleanup(self):
         t=self.now()

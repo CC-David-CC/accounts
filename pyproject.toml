@@ -8,6 +8,9 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["webos-runtime==0.1.0", "argon2-cffi==25.1.0", "cryptography==46.0.7"]
 
+[project.optional-dependencies]
+postgres = ["psycopg[binary]==3.2.13"]
+
 [project.scripts]
 webos-accounts-dev = "webos_accounts.dev:main"
 

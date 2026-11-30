@@ -58,6 +58,16 @@ def validate_stored_hash(encoded):
 
 class Service(ReferenceService):
  def __init__(self,config,clock=time.time,turn_policy=None,base_path='',maintenance_file=None):
+  self.validate_identity_state(config)
+  self.base_path=validate_base_path(base_path)
+  self.desktop_epoch=str(uuid.uuid4())
+  self.maintenance_file=Path(maintenance_file) if maintenance_file is not None else None
+  self.turn_policy=turn_policy
+  super().__init__(config,clock)
+  self.app_asset_cache=RegisteredAppAssetCache(self.public_root)
+  self.password_admissions=threading.BoundedSemaphore(PASSWORD_ADMISSIONS)
+  self.restore_sessions()
+ def validate_identity_state(self,config):
   # Retained keys and login records are one identity state. Never recreate an
   # empty account registry alongside an existing signing key, or vice versa.
   state=Path(config.state_dir)
@@ -69,13 +79,7 @@ class Service(ReferenceService):
     try:info=file.lstat()
     except FileNotFoundError:raise ValueError('Retained issuer identity state incomplete; recover it without reinitializing') from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1:raise ValueError('Owned private retained issuer key/database required')
-  self.base_path=validate_base_path(base_path)
-  self.desktop_epoch=str(uuid.uuid4())
-  self.maintenance_file=Path(maintenance_file) if maintenance_file is not None else None
-  self.turn_policy=turn_policy
-  super().__init__(config,clock)
-  self.app_asset_cache=RegisteredAppAssetCache(self.public_root)
-  self.password_admissions=threading.BoundedSemaphore(PASSWORD_ADMISSIONS)
+ def restore_sessions(self):
   with closing(connection(self.db)) as db:
    db.execute('BEGIN IMMEDIATE');setup_policy(db)
    db.execute('CREATE TABLE IF NOT EXISTS registered_sessions (token_digest TEXT PRIMARY KEY, record TEXT NOT NULL, deadline INTEGER NOT NULL)')
@@ -119,6 +123,22 @@ class Service(ReferenceService):
    self.password_admissions.release()
    raise Failure(429,'Password service busy; try again shortly')
   try:
+   return self.authenticate_registered(operation,username,password)
+  finally:
+   self.hash_slots.release()
+   self.password_admissions.release()
+ def verify_existing(self,operation,password,encoded,disabled):
+  if operation=='register':raise Failure(400,'Username unavailable; choose another name or sign in')
+  if disabled:raise Failure(401,'Unable to sign in')
+  validate_stored_hash(encoded)
+  try:self.passwords.verify(encoded,password)
+  except (VerifyMismatchError,VerificationError):raise Failure(401,'Unable to sign in') from None
+ def require_registration(self,operation,password):
+  if operation=='signin':
+   self.passwords.hash(password)
+   raise Failure(401,'Unable to sign in')
+ def authenticate_registered(self,operation,username,password):
+  try:
    with closing(connection(self.db)) as db:
     try:db.execute('BEGIN IMMEDIATE')
     except sqlite3.OperationalError as error:
@@ -128,21 +148,13 @@ class Service(ReferenceService):
      raise
     row=db.execute('SELECT subject,password_hash FROM accounts WHERE username=?',(username,)).fetchone()
     if row:
-     if operation=='register':raise Failure(400,'Username unavailable; choose another name or sign in')
      try:disabled,generation=policy(db,row[0])
-     except ValueError:raise Failure(500,'Account policy unavailable')
-     if disabled:raise Failure(401,'Unable to sign in')
-     validate_stored_hash(row[1])
-     try:self.passwords.verify(row[1],password)
-     except (VerifyMismatchError,VerificationError):raise Failure(401,'Unable to sign in')
+     except ValueError:raise Failure(500,'Account policy unavailable') from None
+     self.verify_existing(operation,password,row[1],disabled)
      subject=row[0]
      if self.passwords.check_needs_rehash(row[1]):db.execute('UPDATE accounts SET password_hash=? WHERE username=?',(self.passwords.hash(password),username))
     else:
-     if operation=='signin':
-      # Keep missing-name attempts inside the existing bounded Argon2 slots;
-      # signing in must never implicitly register a mistyped username.
-      self.passwords.hash(password)
-      raise Failure(401,'Unable to sign in')
+     self.require_registration(operation,password)
      subject='user:'+str(uuid.uuid4())
      db.execute('INSERT INTO accounts VALUES (?,?,?,?)',(username,subject,self.passwords.hash(password),self.now()))
      disabled,generation=policy(db,subject)
@@ -151,9 +163,6 @@ class Service(ReferenceService):
   except sqlite3.OperationalError as error:
    if getattr(error,'sqlite_errorcode',0)&255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):raise Failure(429,'Account database busy; retry later') from None
    raise
-  finally:
-   self.hash_slots.release()
-   self.password_admissions.release()
  def _check_account_session(self,session,db):
   account=db.execute('SELECT username FROM accounts WHERE subject=?',(session['sub'],)).fetchone()
   if account is None or account[0]!=session['name']:raise Failure(401,'Account no longer available')
@@ -173,11 +182,13 @@ class Service(ReferenceService):
   with self.lock:
    self.cleanup();session=self.sessions.get(token_digest)
    if session is None or session['kind']!='registered' or session['sub']!=subject or session['sid']!=sid:raise Failure(401,'Owner session unavailable')
-   with closing(connection(self.db)) as db:
-    db.execute('BEGIN')
-    self._check_retained_token(db,token_digest)
-    self._check_account_session(session,db)
+   self.verify_binding(session,token_digest)
    return {'sub':session['sub'],'sid':session['sid'],'deadline':session['deadline']}
+ def verify_binding(self,session,token_digest):
+  with closing(connection(self.db)) as db:
+   db.execute('BEGIN')
+   self._check_retained_token(db,token_digest)
+   self._check_account_session(session,db)
  def issue(self,session):
   if session['kind']!='registered':return self._signed_issue(session)
   # The read transaction holds the issuance decision through signing. An admin
@@ -259,14 +270,16 @@ class Service(ReferenceService):
    # A rejected issuance must not consume an unreachable RAM session slot.
    result=self.issue(session);token=secrets.token_urlsafe(32);digest=jose.digest(token)
    if kind=='registered':
-    with closing(connection(self.db)) as db:
-     db.execute('BEGIN IMMEDIATE');db.execute('DELETE FROM registered_sessions WHERE deadline<=?',(self.now(),))
-     # Issuance extensions may attach transient data (such as ICE preference).
-     # Persist only the stable authentication binding, not extension state.
-     record={k:session[k] for k in ('sub','sid','name','kind','key','deadline','_account_generation')}
-     db.execute('INSERT INTO registered_sessions VALUES (?,?,?)',(digest,json.dumps(record,separators=(',',':')),session['deadline']));db.commit()
+    self.persist_session(digest,session)
    self.sessions[digest]=session
   result['session_token']=token;return result
+ def persist_session(self,digest,session):
+  with closing(connection(self.db)) as db:
+   db.execute('BEGIN IMMEDIATE');db.execute('DELETE FROM registered_sessions WHERE deadline<=?',(self.now(),))
+   # Issuance extensions may attach transient data (such as ICE preference).
+   # Persist only the stable authentication binding, not extension state.
+   record={k:session[k] for k in ('sub','sid','name','kind','key','deadline','_account_generation')}
+   db.execute('INSERT INTO registered_sessions VALUES (?,?,?)',(digest,json.dumps(record,separators=(',',':')),session['deadline']));db.commit()
  def continue_session(self,data,key,proof,path,authorization):
   if data or not authorization.startswith('Codi '):raise Failure(401,'Session authentication required')
   token=authorization[5:]
@@ -275,14 +288,22 @@ class Service(ReferenceService):
   with self.lock:
    self.cleanup();session=self.sessions.get(digest)
    if session is None or session['sid']!=proof.get('iss') or jose.thumbprint(session['key'])!=jose.thumbprint(key):raise Failure(401,'Invalid session binding')
-   if session['kind']=='registered':
-    with closing(connection(self.db)) as db:
-     db.execute('BEGIN IMMEDIATE' if path.endswith('/logout') else 'BEGIN')
-     self._check_retained_token(db,digest)
-     if path.endswith('/logout'):db.execute('DELETE FROM registered_sessions WHERE token_digest=?',(digest,));db.commit()
    if path.endswith('/logout'):
+    if session['kind']=='registered':self.remove_registered(digest)
     del self.sessions[digest];return {'logged_out':True}
+   if session['kind']=='registered':return self.renew_registered(digest,session)
    return self.issue(session)
+ def renew_registered(self,digest,session):
+  with closing(connection(self.db)) as db:
+   db.execute('BEGIN')
+   self._check_retained_token(db,digest)
+   self._check_account_session(session,db)
+   return self._signed_issue(session)
+ def remove_registered(self,digest):
+  with closing(connection(self.db)) as db:
+   db.execute('BEGIN IMMEDIATE')
+   self._check_retained_token(db,digest)
+   db.execute('DELETE FROM registered_sessions WHERE token_digest=?',(digest,));db.commit()
 
 def private_database(state):
  state=Path(state).absolute();db_path=state/'accounts.sqlite3'

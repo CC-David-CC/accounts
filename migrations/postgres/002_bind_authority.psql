@@ -1,0 +1,24 @@
+-- Run as the owner with psql -v ON_ERROR_STOP=1 and explicit runtime_role,
+-- origin, thumbprint. Keep role creation and credentials with the operator.
+BEGIN;
+INSERT INTO webos_identity.authority (version, origin, key_thumbprint)
+VALUES (1, :'origin', :'thumbprint') ON CONFLICT (singleton) DO NOTHING;
+-- Refuse to bind an existing registry to a different authority.
+SELECT set_config('webos.binding_origin', :'origin', true),
+       set_config('webos.binding_thumbprint', :'thumbprint', true);
+DO $binding$
+BEGIN
+    IF NOT EXISTS (SELECT FROM webos_identity.authority WHERE singleton AND version=1
+                    AND origin=current_setting('webos.binding_origin')
+                    AND key_thumbprint=current_setting('webos.binding_thumbprint')) THEN
+        RAISE EXCEPTION 'Database is already bound to a different issuer';
+    END IF;
+END;
+$binding$;
+GRANT USAGE ON SCHEMA webos_identity TO :"runtime_role";
+GRANT SELECT ON webos_identity.authority, webos_identity.account,
+    webos_identity.registered_session TO :"runtime_role";
+GRANT INSERT (subject, username, password_hash, created), UPDATE (password_hash)
+    ON webos_identity.account TO :"runtime_role";
+GRANT INSERT, DELETE ON webos_identity.registered_session TO :"runtime_role";
+COMMIT;
