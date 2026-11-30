@@ -1,0 +1,22 @@
+-- Explicit operator activation for a new policy. Existing registered accounts
+-- keep their original four-hour window and do not receive a retroactive grant.
+-- A migrated policy with a missing account lifetime requires source recovery.
+BEGIN;
+LOCK TABLE webos_identity.account IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE webos_credit.renewal_policy IN SHARE ROW EXCLUSIVE MODE;
+DO $policy$
+BEGIN
+    IF NOT EXISTS(SELECT FROM webos_ledger.bound_authority()) THEN
+        RAISE EXCEPTION 'Initialize or migrate the issuer-bound treasury first';
+    END IF;
+    IF NOT EXISTS(TABLE webos_credit.renewal_policy) THEN
+        IF EXISTS(TABLE webos_credit.account_lifetime) THEN
+            RAISE EXCEPTION 'Resolve unaccepted account lifetime rows';
+        END IF;
+        INSERT INTO webos_credit.renewal_policy VALUES(true);
+        INSERT INTO webos_credit.account_lifetime(subject,paid_through,signup_pending)
+            SELECT subject,created+14400,false FROM webos_identity.account;
+    END IF;
+    IF NOT webos_credit.ready() THEN RAISE EXCEPTION 'Incomplete account lifetime data'; END IF;
+END $policy$;
+COMMIT;

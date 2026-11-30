@@ -55,3 +55,26 @@ python3 migrate_registry.py commit --state-root "$STATE_ROOT" --migration-servic
 An identical source retry returns the original acceptance status. A different source fails after acceptance. Keep the previous gateway stopped until its replacement and dependent services are ready. The import command leaves gateway configuration, file storage and protected issuer keys with their existing owners.
 
 The HTTP transition regression runs against two consecutive issuers on one loopback origin. Set `WEBOS_TEST_ISSUER_PORT`, `WEBOS_TEST_CUTOVER_SERVICE` and `WEBOS_TEST_REGISTRY_IMPORTER`. The last variable names the fixture operator executable. It receives the stopped synthetic SQLite path, origin and public key thumbprint and returns after committing to the empty test database. The test keeps the client key and session tokens in memory while replacing the issuer process.
+
+## Paid account time
+
+After Accounts 008 and Ledger 007, apply Accounts 009 and 010 under the migration owner.
+Supply separate issuer and maintenance roles to 010. For a new enrollment, the
+operator runs `enable_credit_renewal.psql` after the issuer and treasury are bound.
+That operation backfills existing subjects once. A migrated enrollment preserves
+its accepted paid-through times and signup markers.
+
+The subject determines its current paid-through time, pending signup and claimed
+decision time. Retention, service cleanup, and credit movements have independent
+keys. A successful signup creates one trial-wallet movement. A renewal uses the
+subject and the due period as its business key. Concurrent workers recheck that
+exact period inside the transaction. A retirement returns only unused trial
+credits, revokes the registered sessions and generation, and enters the existing
+subject-specific cleanup queue. An unresolved hold defers retirement. Keep final
+mail, Chat and Files cleanup attached to the same immutable subject before
+releasing a username.
+
+Configure the gateway with `WEBOS_CREDIT_RENEWAL=1` and its accepted PostgreSQL
+issuer and Ledger services. The timer has a separate `WEBOS_POSTGRES_RENEWAL_SERVICE`.
+Its preview is read-only. Reset processes each due period independently and
+reports any deferred decision or outstanding service cleanup for retry.

@@ -1,0 +1,7 @@
+BEGIN;
+GRANT USAGE ON SCHEMA webos_credit TO :"issuer_role", :"renewal_role";
+GRANT EXECUTE ON FUNCTION webos_credit.finish_signup(text),webos_credit.timing(text),webos_credit.ready() TO :"issuer_role";
+GRANT EXECUTE ON FUNCTION webos_credit.ready(),webos_credit.pending_cleanup(),webos_credit.due_accounts(),webos_credit.process_due(text,bigint) TO :"renewal_role";
+GRANT USAGE ON SCHEMA webos_ledger TO :"renewal_role";
+GRANT EXECUTE ON FUNCTION webos_ledger.bound_authority() TO :"renewal_role";
+COMMIT;

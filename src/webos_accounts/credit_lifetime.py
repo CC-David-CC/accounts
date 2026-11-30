@@ -30,6 +30,21 @@ BEGIN
 END"""
 
 
+def timing_projection(paid_through, retained, available, schedule_state, now):
+    result = {"paidThrough": paid_through, "retained": bool(retained), "nextCleanup": None,
+              "nextRenewal": None, "renewalPrice": RENEWAL_PRICE, "scheduleState": schedule_state}
+    if schedule_state != "scheduled":
+        return result
+    next_cleanup = (now // PERIOD + 1) * PERIOD
+    next_renewal = max(next_cleanup, ((paid_through + PERIOD - 1) // PERIOD) * PERIOD)
+    result.update(nextCleanup=next_cleanup, nextRenewal=None if retained else next_renewal)
+    if available is not None and not retained:
+        renewals = available // RENEWAL_PRICE
+        paid_estimate = next_renewal + renewals * PERIOD if renewals else paid_through
+        result["estimatedPaidThrough"] = paid_estimate if paid_estimate <= LAST_ESTIMATE else None
+    return result
+
+
 class CreditLifetime:
     def __init__(self, database, ledger, clock=time.time):
         self.database = Path(database).absolute()
@@ -90,20 +105,7 @@ class CreditLifetime:
             ).fetchone()
         if row is None:
             raise ValueError("Account credit lifetime is unavailable.")
-        paid_through, retained = row
-        result = {"paidThrough": paid_through, "retained": bool(retained), "nextCleanup": None,
-                  "nextRenewal": None, "renewalPrice": RENEWAL_PRICE, "scheduleState": schedule_state}
-        if schedule_state != "scheduled":
-            return result
-        now = int(self.clock())
-        next_cleanup = (now // PERIOD + 1) * PERIOD
-        next_renewal = max(next_cleanup, ((paid_through + PERIOD - 1) // PERIOD) * PERIOD)
-        result.update(nextCleanup=next_cleanup, nextRenewal=None if retained else next_renewal)
-        if available is not None and not retained:
-            renewals = available // RENEWAL_PRICE
-            paid_estimate = next_renewal + renewals * PERIOD if renewals else paid_through
-            result["estimatedPaidThrough"] = paid_estimate if paid_estimate <= LAST_ESTIMATE else None
-        return result
+        return timing_projection(*row, available, schedule_state, int(self.clock()))
 
     @staticmethod
     def due(db, now):
