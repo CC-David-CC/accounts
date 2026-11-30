@@ -33,3 +33,25 @@ Enable `WEBOS_ACCOUNT_MANAGEMENT=1` on the gateway and pass `--postgres-manageme
 | am_bootstrap, am_audit | The singleton bootstrap row records its original subject. The audit event ID determines actor, target, time, action and outcome, including repeated decisions. |
 
 To reconstruct a user's permissions, join membership to role permissions on role and project distinct permissions. Read requested mail settings by subject independently. A Cartesian product of those two result sets would invent per-permission mail decisions. Repeated mail or role rows violate their respective pair keys. The two management SQL views project the single authoritative account relation. The password, suspension and generation writes go to that same account row.
+
+## Transition from a managed SQLite gateway
+
+Apply 008 to the dedicated issuer database with the migration owner. It adds the following relations.
+
+| Facts | Candidate keys and dependencies |
+| --- | --- |
+| Mailbox binding | Subject and provider account ID each identify the binding. Creation in progress and projection confirmed are separate subject-keyed facts. A confirmed empty mailbox policy has a projection row and zero applied settings. |
+| Requested and applied settings | Each set is keyed by (subject, setting). A requested change can be awaiting application. Read the two sets independently. |
+| Credit lifetime | Subject determines the current paid-through time, signup delivery state and pending renewal decision. The singleton enrollment policy applies the existing four-hour initial period to new signups. Retention and outstanding renewal decisions have a shared transaction lock. |
+| Source receipt | One issuer database accepts one source snapshot. The owner-only digest includes the registered account hashes, session records, management and lifecycle facts. |
+
+Stop the gateway and its account maintenance writers and take the paired rollback checkpoint before committing. Run this on the source server with the Accounts PostgreSQL dependencies installed. The migration role must own the target relations. The command holds the gateway file lock and a SQLite write reservation through the PostgreSQL transaction. It verifies the gateway origin and signing key against the destination and compares the source with the reconstructed records. Unknown source schemas and conflicting catalog grants require a review.
+
+```sh
+python3 migrate_registry.py rehearse --state-root "$STATE_ROOT" --migration-service "$MIGRATION_SERVICE"
+python3 migrate_registry.py commit --state-root "$STATE_ROOT" --migration-service "$MIGRATION_SERVICE"
+```
+
+An identical source retry returns the original acceptance status. A different source fails after acceptance. Keep the previous gateway stopped until its replacement and dependent services are ready. The import command leaves gateway configuration, file storage and protected issuer keys with their existing owners.
+
+The HTTP transition regression runs against two consecutive issuers on one loopback origin. Set `WEBOS_TEST_ISSUER_PORT`, `WEBOS_TEST_CUTOVER_SERVICE` and `WEBOS_TEST_REGISTRY_IMPORTER`. The last variable names the fixture operator executable. It receives the stopped synthetic SQLite path, origin and public key thumbprint and returns after committing to the empty test database. The test keeps the client key and session tokens in memory while replacing the issuer process.

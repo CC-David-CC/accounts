@@ -2,12 +2,14 @@
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -16,29 +18,15 @@ from webos_accounts import jose
 from webos_accounts.service import CERT_TYPE, PROOF_TYPE
 
 
-@unittest.skipUnless(os.getenv('WEBOS_TEST_PG_SERVICE'), 'requires a disposable PostgreSQL issuer')
-class PostgresHTTPTests(unittest.TestCase):
-    def setUp(self):
-        import psycopg
-        self.service = os.environ['WEBOS_TEST_PG_SERVICE']
-        self.state = Path(os.environ['WEBOS_TEST_ISSUER_DIR'])
-        self.public = Path(os.environ['WEBOS_TEST_PUBLIC_DIR'])
-        self.port = int(os.getenv('WEBOS_TEST_ISSUER_PORT', '18143'))
-        self.origin = f'http://127.0.0.1:{self.port}'
-        self.key = ec.generate_private_key(ec.SECP256R1())
-        self.name = 'qa' + secrets.token_hex(8)
-        self.password = secrets.token_urlsafe(18)
-        self.db = psycopg.connect(service=self.service, autocommit=True)
-        self.addCleanup(self.db.close)
-        self.process = None
-        self.addCleanup(self.stop)
-        self.start()
-
+class IssuerHTTPClient:
     def start(self):
-        self.process = subprocess.Popen([
+        command = [
             sys.executable, '-m', 'webos_accounts.dev', '--web-root', str(self.public),
-            '--state-dir', str(self.state), '--port', str(self.port), '--postgres-service', self.service
-        ], stdout=subprocess.DEVNULL)
+            '--state-dir', str(self.state), '--port', str(self.port)
+        ]
+        if self.service:
+            command.extend(['--postgres-service', self.service])
+        self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 10
         while self.process.poll() is None and time.monotonic() < deadline:
             try:
@@ -80,6 +68,25 @@ class PostgresHTTPTests(unittest.TestCase):
 
     def auth(self, operation, password):
         return self.signed('/api/v1/auth', {'operation': operation, 'username': self.name, 'password': password})
+
+
+@unittest.skipUnless(os.getenv('WEBOS_TEST_PG_SERVICE'), 'requires a disposable PostgreSQL issuer')
+class PostgresHTTPTests(IssuerHTTPClient, unittest.TestCase):
+    def setUp(self):
+        import psycopg
+        self.service = os.environ['WEBOS_TEST_PG_SERVICE']
+        self.state = Path(os.environ['WEBOS_TEST_ISSUER_DIR'])
+        self.public = Path(os.environ['WEBOS_TEST_PUBLIC_DIR'])
+        self.port = int(os.getenv('WEBOS_TEST_ISSUER_PORT', '18143'))
+        self.origin = f'http://127.0.0.1:{self.port}'
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.name = 'qa' + secrets.token_hex(8)
+        self.password = secrets.token_urlsafe(18)
+        self.db = psycopg.connect(service=self.service, autocommit=True)
+        self.addCleanup(self.db.close)
+        self.process = None
+        self.addCleanup(self.stop)
+        self.start()
 
     def test_registered_account_restart_guest_lifetime_and_logout(self):
         self.assertEqual(self.auth('signin', self.password)[0], 401)
@@ -202,3 +209,88 @@ class PostgresHTTPTests(unittest.TestCase):
         self.assertEqual(self.signed('/api/v1/logout', {}, admin_session)[0], 200)
         self.assertEqual(self.signed('/api/v1/auth', dict(username='support', password=self.password,
                                                          operation='register'))[0], 400)
+
+
+@unittest.skipUnless(os.getenv('WEBOS_TEST_REGISTRY_IMPORTER'), 'requires a virgin disposable issuer database')
+class RegistryTransitionTests(IssuerHTTPClient, unittest.TestCase):
+    def test_existing_client_crosses_registry_transition(self):
+        from webos_accounts import management
+        from webos_accounts.credit_lifetime import CreditLifetime
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.port = int(os.environ['WEBOS_TEST_ISSUER_PORT'])
+            self.origin = f'http://127.0.0.1:{self.port}'
+            self.key = ec.generate_private_key(ec.SECP256R1())
+            self.public = root / 'public'
+            self.public.mkdir()
+            (self.public / 'index.html').write_text('Synthetic issuer test')
+            self.state = root / 'legacy'
+            self.service = None
+            self.process = None
+            self.addCleanup(self.stop)
+            self.start()
+            self.password = secrets.token_urlsafe(24)
+            self.name = 'qacutover'
+            code, registered = self.auth('register', self.password)
+            self.assertEqual(code, 200)
+            subject = registered['identity']['sub']
+            code, ended = self.auth('signin', self.password)
+            self.assertEqual(code, 200)
+            self.assertEqual(self.signed('/api/v1/logout', {}, ended)[0], 200)
+            code, guest = self.signed('/api/v1/anonymous', {})
+            self.assertEqual(code, 200)
+            self.name = 'qapaused'
+            code, suspended = self.auth('register', self.password)
+            self.assertEqual(code, 200)
+            with urlopen(self.origin + '/config.json', timeout=3) as response:
+                authority = json.load(response)['identity']['authorityKeys'][0]['jwk']
+            self.stop()
+
+            source = self.state / 'accounts.sqlite3'
+            management.migrate(source, subject)
+            CreditLifetime(source, None).install()
+            with management.transaction(source) as db:
+                management.migrate_mail_projection(db)
+                db.execute(management.MAIL_CREATION_SCHEMA)
+                db.execute('INSERT INTO am_mail_binding VALUES(?,?)', (subject, 'synthetic-mailbox'))
+                db.execute('INSERT INTO am_mail_projected VALUES(?)', (subject,))
+                db.execute('INSERT INTO am_reserved VALUES(?)', ('qacutover',))
+                db.execute('UPDATE account_policy SET disabled=1,generation=generation+1 WHERE subject=?',
+                           (suspended['identity']['sub'],))
+            # The adapter installs into a pristine test database already scoped to
+            # its own service credentials. Keep the issuer and device keys here.
+            subprocess.run([os.environ['WEBOS_TEST_REGISTRY_IMPORTER'], str(source), self.origin,
+                            jose.thumbprint(authority)], check=True)
+            pg_state = root / 'migrated'
+            pg_state.mkdir(mode=0o700)
+            shutil.copy2(self.state / 'issuer.pem', pg_state / 'issuer.pem')
+            self.state = pg_state
+            self.service = os.environ['WEBOS_TEST_CUTOVER_SERVICE']
+            self.start()
+
+            code, renewed = self.signed('/api/v1/renew', {}, registered)
+            self.assertEqual(code, 200)
+            claims = jose.verify(renewed['identity']['certificate'], authority, CERT_TYPE)
+            self.assertEqual((claims['sub'], claims['sid']), (subject, registered['identity']['sid']))
+            self.assertEqual(self.signed('/api/v1/renew', {}, guest)[0], 401)
+            self.assertEqual(self.signed('/api/v1/renew', {}, ended)[0], 401)
+            self.assertEqual(self.signed('/api/v1/renew', {}, suspended)[0], 401)
+            self.assertEqual(self.auth('signin', self.password)[0], 401)
+            self.name = 'qacutover'
+            self.assertEqual(self.auth('signin', self.password + 'x')[0], 401)
+            code, fresh = self.auth('signin', self.password)
+            self.assertEqual(code, 200)
+            self.assertEqual(fresh['identity']['sub'], subject)
+            self.assertNotEqual(fresh['identity']['sid'], claims['sid'])
+            self.assertEqual(self.signed('/api/v1/logout', {}, registered)[0], 200)
+            self.stop()
+            self.start()
+            self.assertEqual(self.signed('/api/v1/renew', {}, registered)[0], 401)
+            self.assertEqual(self.signed('/api/v1/renew', {}, fresh)[0], 200)
+            self.name = 'support'
+            self.assertEqual(self.auth('register', self.password)[0], 400)
+            self.name = 'qanewsignup'
+            self.assertEqual(self.auth('register', self.password)[0], 200)
+            self.assertFalse((self.state / 'accounts.sqlite3').exists())
+            self.stop()
