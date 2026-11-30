@@ -62,5 +62,15 @@ def run_maintenance(service, marker, operation):
                     counts["failed"] += 1
                     continue
                 counts[result] += 1
+        if marker.get("registeredChat") == "postgresql":
+            chat_queue = db.execute("SELECT subject FROM webos_chat.pending_retirements()").fetchall()
+            counts["chat_pending"] = len(chat_queue)
+            if operation == "reset":
+                for (subject,) in chat_queue:
+                    try:
+                        db.execute("SELECT webos_chat.retire_account(%s)", (subject,))
+                    except psycopg.DatabaseError:
+                        counts["failed"] += 1
+                counts["chat_pending"], = db.execute("SELECT count(*) FROM webos_chat.pending_retirements()").fetchone()
         counts["pending_service_cleanup"], = db.execute("SELECT webos_credit.pending_cleanup()").fetchone()
         return counts
