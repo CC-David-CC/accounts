@@ -265,18 +265,10 @@ class AccountManagement:
         avatar = db.execute(
             "SELECT rgba FROM am_avatar WHERE subject=?", (subject,)
         ).fetchone()
-        name = user["username"]
-        if self.chat:
-            with self.chat.connection() as chatdb:
-                person = chatdb.execute(
-                    "SELECT display_name FROM people WHERE subject=?", (subject,)
-                ).fetchone()
-                if person:
-                    name = person[0]
         return {
             "subject": subject,
             "username": user["username"],
-            "displayName": name,
+            "displayName": user["username"],
             "canEditName": bool(self.chat),
             "avatar": base64.b64encode(avatar[0]).decode() if avatar else None,
             "permissions": sorted(permissions(db, subject)),
@@ -330,6 +322,16 @@ class AccountManagement:
         if not isinstance(target, str) or len(target) > 80:
             raise ManagementError("Invalid account")
         # Chat is already the canonical display name store and checks this same live session.
+        if op == "self":
+            with self.transaction(False) as db:
+                self.authorize(db, principal)
+                profile = self.self_view(db, principal.sub)
+            if self.chat:
+                # Chat rechecks the session using its own transaction. Release the
+                # Account Management session lock before opening that transaction.
+                snapshot = self.chat.dispatch(principal, {"resource": "chat", "operation": "snapshot"})
+                profile["displayName"] = snapshot["me"]["displayName"]
+            return profile
         if op == "display-name":
             with self.transaction(False) as db:
                 self.authorize(db, principal)
@@ -350,7 +352,7 @@ class AccountManagement:
         denied = None
         with (
             self.password_slot() if op == "password" else nullcontext(),
-            self.transaction(op not in ("self", "search", "inspect")) as db,
+            self.transaction(op not in ("search", "inspect")) as db,
         ):
             self.authorize(db, principal)
             needed = {
@@ -387,8 +389,6 @@ class AccountManagement:
                 denied = "Privileged accounts must be retained"
             if denied:
                 audit(db, principal.sub, target, op, "denied")
-            elif op == "self":
-                return self.self_view(db, principal.sub)
             elif op == "search":
                 query = req["query"]
                 if not isinstance(query, str) or not 1 <= len(query.strip()) <= 28:

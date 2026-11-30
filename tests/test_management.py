@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from webos_accounts import AccountsService, Config
 from webos_accounts.management import (
@@ -63,6 +64,19 @@ class AccountManagementTests(unittest.TestCase):
         return self.service.dispatch(
             principal, dict(resource="account-management", operation=op, **fields)
         )
+
+    def test_personal_profile_reads_chat_with_the_same_signed_principal(self):
+        chat = Mock(spec=["dispatch"])
+        chat.dispatch.return_value = {"me": {"displayName": "Juniper"}}
+        self.service.chat = chat
+        profile = self.req(self.member, "self")
+        self.assertEqual(profile["displayName"], "Juniper")
+        self.assertTrue(profile["canEditName"])
+        chat.dispatch.assert_called_once_with(self.member, {"resource": "chat", "operation": "snapshot"})
+        self.member.deadline = 0
+        with self.assertRaises(ManagementError):
+            self.req(self.member, "self")
+        self.assertEqual(chat.dispatch.call_count, 1)
 
     def test_permissions_defaults_and_repeat_migration(self):
         for user in (self.member, self.mod):
