@@ -8,6 +8,10 @@ Install into a separate development environment with `uv pip install -e .`. Run 
 
 The public browser package `@webos/accounts` exposes `createAccountsClient`. Its closure owns credentials; `inspect()` returns public session state. `createFileAuthority()` returns an epoch-bound human file capability that signs one-use request grants without exporting account tokens or private keys. This is not agent delegation. The Python `webos_accounts.file_authority.FileAuthority` issues and verifies the corresponding grants using the public Runtime wire contract. Storage consumes these public interfaces, never private signing keys or session maps. Real account data and credentials must stay outside this repository and public roots. Use only explicit private state directories with the loopback development launcher.
 
+## PostgreSQL account retirement
+
+Migration `013_finalize_retirement.psql` uses the existing scoped maintenance login. Before running the coordinator, install Storage migration 051 and the Chat and Mail receipt interfaces. The queue and final receipt are keyed by immutable subject. Once Files, Chat and Mail have each confirmed completion, Accounts deletes the disabled login and records the final receipt in one transaction. The immutable subject continues to identify signed business history.
+
 ## Scoped operation delegation
 
 `webos_accounts.delegation.Delegations` owns the operation policy.

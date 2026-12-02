@@ -1,0 +1,53 @@
+BEGIN;
+
+CREATE TABLE webos_management.retirement_complete (
+    subject text PRIMARY KEY REFERENCES webos_identity.subject,
+    finished_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE webos_management.retirement_complete ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE webos_management.retirement_complete FROM PUBLIC;
+
+-- The owning service records each receipt. Procedure bodies resolve those
+-- tables when called so Accounts can be installed before Files or Chat.
+CREATE FUNCTION webos_credit.retirement_work()
+RETURNS TABLE(subject text, files_done boolean, chat_done boolean, mail_done boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    RETURN QUERY SELECT q.subject,f.subject IS NOT NULL,c.subject IS NOT NULL,m.subject IS NOT NULL
+    FROM webos_management.am_retiring q
+    JOIN webos_identity.account a ON a.subject=q.subject
+    JOIN webos_ledger.retired l ON l.subject=q.subject
+    LEFT JOIN webos_files.retirement f ON f.subject=q.subject
+    LEFT JOIN webos_chat.retirement c ON c.subject=q.subject
+    LEFT JOIN webos_mail.retirement m ON m.subject=q.subject
+    WHERE a.disabled AND NOT EXISTS(SELECT FROM webos_management.am_retained r WHERE r.subject=q.subject)
+    ORDER BY q.subject;
+END;
+$$;
+
+CREATE FUNCTION webos_credit.finalize_retirement(actor text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(4820,0);
+    PERFORM FROM webos_management.am_retiring q JOIN webos_identity.account a USING(subject)
+    WHERE a.subject=actor AND a.disabled
+      AND NOT EXISTS(SELECT FROM webos_management.am_retained r WHERE r.subject=a.subject)
+    FOR UPDATE OF a,q;
+    IF NOT FOUND THEN RETURN 'skipped'; END IF;
+    IF NOT EXISTS(SELECT FROM webos_credit.retirement_work() w WHERE w.subject=actor
+                  AND w.files_done AND w.chat_done AND w.mail_done) THEN
+        RETURN 'pending';
+    END IF;
+
+    -- Release only the account name and account-scoped state. The immutable
+    -- subject remains the author and owner on retained documents and receipts.
+    DELETE FROM webos_identity.account WHERE subject=actor;
+    INSERT INTO webos_management.retirement_complete(subject) VALUES(actor);
+    RETURN 'finalized';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION webos_credit.retirement_work(),webos_credit.finalize_retirement(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_credit.retirement_work(),webos_credit.finalize_retirement(text) TO :"renewal_role";
+
+COMMIT;
