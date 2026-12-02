@@ -6,7 +6,7 @@ import uuid
 import psycopg
 
 from . import jose
-from .management import AccountManagement, ManagementError
+from .management import AccountManagement, ManagementError, permissions
 
 
 class ManagementQueries:
@@ -19,9 +19,10 @@ class ManagementQueries:
 
 
 class PostgresAccountManagement(AccountManagement):
-    def __init__(self, issuer, service, chat=None, mail=None):
+    def __init__(self, issuer, service, chat=None, mail=None, *, renewal_status=None):
         super().__init__(issuer, chat, mail)
         self.service = service
+        self.renewal_status = renewal_status
         with issuer.transaction() as issuer_db, self.transaction() as db:
             # Matching keys and origins can also occur in a restored database. A pair of
             # simultaneous transactions verifies that both roles use the same active database.
@@ -33,6 +34,20 @@ class PostgresAccountManagement(AccountManagement):
             if binding != [(1, issuer.c.origin, jose.thumbprint(issuer.jwk))]:
                 raise ValueError('Management database belongs to a different issuer')
             db.execute('SELECT subject FROM am_membership LIMIT 0')
+
+    def dispatch(self, principal, req):
+        if req.get('operation') != 'renewal-status' or self.renewal_status is None:
+            return super().dispatch(principal, req)
+        if set(req) != {'resource', 'operation'}:
+            raise ManagementError('Unknown account operation')
+        with self.transaction(False) as db:
+            self.authorize(db, principal)
+            if 'retention.manage' not in permissions(db, principal.sub):
+                raise ManagementError('Permission denied')
+            retained, = db.execute(
+                'SELECT EXISTS(SELECT FROM am_retained WHERE subject=?)', (principal.sub,)
+            ).fetchone()
+        return dict(self.renewal_status(), retained=retained)
 
     @contextmanager
     def transaction(self, write=True):
