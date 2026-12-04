@@ -106,6 +106,13 @@ class Service(ReferenceService):
  def account(self,data):
   # Keep the reference validation/hash policy, with one bounded transactional
   # account/policy write path instead of its ten-second SQLite fallback.
+  offer=None
+  if isinstance(data,dict) and 'signupOffer' in data:
+   offer=data['signupOffer']
+   if (not getattr(self,'supports_signup_offer',False) or data.get('operation')!='register'
+       or not isinstance(offer,str) or not re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',offer)):
+    raise Failure(400,'Invalid signup offer')
+   data={key:value for key,value in data.items() if key!='signupOffer'}
   if not isinstance(data,dict) or set(data) not in ({'username','password'},{'username','password','operation'}):raise Failure(400,'Username and password required')
   operation=data.get('operation','legacy')
   if 'operation' in data and operation not in ('register','signin'):raise Failure(400,'Choose register or signin')
@@ -123,6 +130,7 @@ class Service(ReferenceService):
    self.password_admissions.release()
    raise Failure(429,'Password service busy; try again shortly')
   try:
+   if offer is not None:return self.authenticate_registered(operation,username,password,signup_offer=offer)
    return self.authenticate_registered(operation,username,password)
   finally:
    self.hash_slots.release()

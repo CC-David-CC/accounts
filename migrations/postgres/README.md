@@ -78,6 +78,8 @@ Configure the gateway with `WEBOS_CREDIT_RENEWAL=1` and its accepted PostgreSQL
 issuer and Ledger services. The timer has a separate `WEBOS_POSTGRES_RENEWAL_SERVICE`.
 Its preview is read-only. Reset processes each due period independently and
 reports any deferred decision or outstanding service cleanup for retry.
+
+Migrations 014 and 015 record published signup offers, the offer accepted by each person and the recovery deadline for an unfunded period. Apply Ledger migration 011 before them and Storage migration 052 before publishing an offer. A signed Treasury operator reviews and publishes the number of four-hour periods and recovery days. Registration checks the displayed offer at commit. Each additional promised renewal reserves 200 trial CC. Earlier accounts retain their paid-through dates. An account in recovery can export its files and can confirm a funded renewal in Ledger. The renewal timer and the browser use the same person-and-period reference.
 # Mail policy projection
 
 The WebOS subject and the provider account ID are both candidate keys of a

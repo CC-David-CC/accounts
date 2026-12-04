@@ -8,8 +8,10 @@ class PostgresCreditLifetime:
         self.issuer = issuer
         with issuer.transaction() as db:
             row = db.execute("""
-                SELECT current_database(),inet_server_addr(),inet_server_port(),webos_credit.ready()
+                SELECT current_database(),inet_server_addr(),inet_server_port(),webos_credit.ready(),
+                    coalesce(has_function_privilege(to_regprocedure('webos_credit.intro_state(text)'), 'EXECUTE'), false)
             """).fetchone()
+        self.intro_offers = row[4]
         if row[:3] != ledger.database or not row[3]:
             raise ValueError("Activate the accepted credit policy on the issuer and ledger database")
 
@@ -26,9 +28,18 @@ class PostgresCreditLifetime:
     def timing(self, subject, *, available=None, schedule_state="scheduled"):
         with self.issuer.transaction() as db:
             row = db.execute("SELECT * FROM webos_credit.timing(%s)", (subject,)).fetchone()
+            intro = db.execute("SELECT webos_credit.intro_state(%s)", (subject,)).fetchone()[0] if self.intro_offers else None
         if row is None:
             raise ValueError("Account credit lifetime is unavailable.")
-        return timing_projection(*row, available, schedule_state, int(self.issuer.now()))
+        result = timing_projection(*row, available, schedule_state, int(self.issuer.now()))
+        if intro:
+            result["introTerms"] = intro
+        return result
+
+    def public_offer(self):
+        if self.intro_offers:
+            with self.issuer.transaction() as db:
+                return db.execute("SELECT webos_credit.public_offer()").fetchone()[0]
 
 
 def run_maintenance(service, marker, operation):
@@ -65,7 +76,7 @@ def run_maintenance(service, marker, operation):
         work = "SELECT subject,files_done,chat_done,mail_done FROM webos_credit.retirement_work()"
         queue = db.execute(work).fetchall()
         due = db.execute("SELECT subject,paid_through FROM webos_credit.due_accounts()").fetchall()
-        counts = dict(action=operation, due=len(due), renewed=0, retiring=0, deferred=0, skipped=0, failed=0,
+        counts = dict(action=operation, due=len(due), renewed=0, retiring=0, recovering=0, deferred=0, skipped=0, failed=0,
                       finalized=0)
         if operation == "reset":
             for subject, paid_through in due:

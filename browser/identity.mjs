@@ -73,7 +73,7 @@ export async function authenticatedRequest(policy, session, path, data) {
     }
   }
 }
-export async function beginSession(config, mode, name='', password='') {
+export async function beginSession(config, mode, name='', password='', signupOffer=config.codiCoin?.signupTerms?.id) {
   const policy=config.identity;
   requireThat(isSecureContext && crypto.subtle,'A secure context (localhost or HTTPS) is required');
   const key=await makeKey(); const sid=crypto.randomUUID();
@@ -86,6 +86,7 @@ export async function beginSession(config, mode, name='', password='') {
     const path=policy.apiBase+(mode==='anonymous'?'/anonymous':'/auth');
     requireThat(['anonymous','register','signin'].includes(mode),'Explicit account operation required');
     const data=mode==='anonymous'?{}:{username:name,password,operation:mode};
+    if(mode==='register' && signupOffer) data.signupOffer=signupOffer;
     const result=await authenticatedRequest(policy,session,path,data);
     requireThat(sameKey(result.identity.key,session.public.key),'Server changed the session key');
     const trust=await verifyIdentity(result.identity,policy);

@@ -1,0 +1,6 @@
+BEGIN;
+GRANT EXECUTE ON FUNCTION webos_credit.public_offer(),webos_credit.intro_state(text) TO :"issuer_role";
+GRANT USAGE ON SCHEMA webos_credit TO :"ledger_role";
+GRANT EXECUTE ON FUNCTION webos_credit.public_offer(),webos_credit.publish_offer(text,uuid,uuid,uuid,integer,integer),
+    webos_credit.resume_account(text,uuid,bigint,integer) TO :"ledger_role";
+COMMIT;

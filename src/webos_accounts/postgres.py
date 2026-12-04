@@ -15,6 +15,7 @@ from .service import Failure
 
 class PostgresAccountsService(Service):
     """The libpq service selects the database and TLS policy. Credentials stay server-side."""
+    supports_signup_offer = True
 
     def __init__(self, config, *, pg_service, **options):
         self.pg_service = pg_service
@@ -65,7 +66,7 @@ class PostgresAccountsService(Service):
                                          'deadline': deadline, 'kind': 'registered',
                                          '_account_generation': generation, 'key': key}
 
-    def authenticate_registered(self, operation, username, password):
+    def authenticate_registered(self, operation, username, password, *, signup_offer=None):
         with self.transaction() as db:
             # Serialize attempts for the same name, including a name that does not yet exist.
             db.execute('SELECT pg_advisory_xact_lock(4817, hashtext(%s))', (username,))
@@ -83,6 +84,14 @@ class PostgresAccountsService(Service):
                                (self.passwords.hash(password), subject))
                 return subject, username, generation
             self.require_registration(operation, password)
+            if signup_offer is not None:
+                try:
+                    offer, = db.execute("SELECT webos_credit.public_offer()").fetchone()
+                except (psycopg.errors.UndefinedFunction, psycopg.errors.InvalidSchemaName, psycopg.errors.InsufficientPrivilege):
+                    raise Failure(409, 'The signup terms changed. Refresh to review them.') from None
+                if not offer or offer['id'] != signup_offer:
+                    raise Failure(409, 'The signup terms changed. Refresh to review them.')
+                db.execute("SELECT set_config('webos_credit.quoted_offer',%s,true)", (signup_offer,))
             subject = 'user:' + str(uuid.uuid4())
             try:
                 db.execute("""
@@ -95,6 +104,10 @@ class PostgresAccountsService(Service):
                 raise Failure(400, 'Username unavailable') from None
             except UniqueViolation:
                 raise Failure(400, 'Username unavailable') from None
+            except psycopg.Error as error:
+                if error.sqlstate == 'WC412':
+                    raise Failure(409, 'The signup terms changed. Refresh to review them.') from None
+                raise
             return subject, username, 0
 
     @staticmethod

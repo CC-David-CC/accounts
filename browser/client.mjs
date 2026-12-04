@@ -77,14 +77,14 @@ export function createAccountsClient({configUrl = '/config.json', persistSession
       if (typeof listener !== 'function') throw TypeError('Account listener required.');
       listeners.add(listener); return () => listeners.delete(listener);
     },
-    async authenticate({mode, username, password}, {signal} = {}) {
+    async authenticate({mode, username, password, signupOffer}, {signal} = {}) {
       await ready;
       if (!['register', 'signin'].includes(mode)) throw Error('Choose sign in or register.');
       if (session || ['authenticating','restoring'].includes(phase)) throw Error('An account session or sign-in operation is already active.');
       if (signal?.aborted) throw new DOMException('Sign in cancelled.', 'AbortError');
       const attempt = ++epoch; phase = 'authenticating'; notify();
       try {
-        const next = await beginSession(config, mode, username, password);
+        const next = await beginSession(config, mode, username, password, signupOffer);
         if (next.public.kind !== 'registered' || next.public.name !== username.trim().toLowerCase()) {
           await logoutSession(config, next).catch(() => {}); throw Error('Account identity did not match.');
         }
