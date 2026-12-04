@@ -5,7 +5,7 @@ import uuid
 
 import psycopg
 
-from . import jose
+from . import businesses, jose
 from .management import AccountManagement, ManagementError, permissions
 
 
@@ -34,10 +34,25 @@ class PostgresAccountManagement(AccountManagement):
             if binding != [(1, issuer.c.origin, jose.thumbprint(issuer.jwk))]:
                 raise ValueError('Management database belongs to a different issuer')
             db.execute('SELECT subject FROM am_membership LIMIT 0')
+            self.business_workspaces, = db.execute("""
+                SELECT EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                  WHERE n.nspname='webos_business' AND p.proname='catalog' AND p.pronargs=2
+                    AND has_function_privilege(p.oid,'EXECUTE'))
+            """).fetchone()
 
     def dispatch(self, principal, req):
-        if req.get('operation') != 'renewal-status' or self.renewal_status is None:
-            return super().dispatch(principal, req)
+        operation = req.get('operation')
+        if isinstance(operation, str) and operation.startswith('business-'):
+            if not self.business_workspaces:
+                raise ManagementError('Business workspaces are unavailable.')
+            with self.transaction() as db:
+                self.authorize(db, principal)
+                return businesses.dispatch(db, principal, req)
+        if operation != 'renewal-status' or self.renewal_status is None:
+            result = super().dispatch(principal, req)
+            if operation == 'self' and self.business_workspaces:
+                result['businessWorkspaces'] = True
+            return result
         if set(req) != {'resource', 'operation'}:
             raise ManagementError('Unknown account operation')
         with self.transaction(False) as db:
