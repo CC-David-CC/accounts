@@ -1,5 +1,5 @@
 """Business workspace commands issued by an authenticated Account Management session."""
-from datetime import date
+from datetime import date, datetime
 import re
 from uuid import UUID
 
@@ -84,6 +84,18 @@ def validate_change(change):
         if change['assignment'] not in duties or not text(change['person'], 64).startswith('user:'):
             invalid('Choose an active appointment.')
         identifier(change['person'][5:])
+    elif action == 'end-affiliation':
+        fields(change, ('action', 'person', 'relationship', 'since'))
+        if change['relationship'] not in ('resident', 'employee', 'customer', 'supplier') or not text(change['person'], 64).startswith('user:'):
+            invalid('Choose an active relationship.')
+        identifier(change['person'][5:])
+        since = text(change['since'], 40)
+        if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})', since):
+            invalid('Use the start date shown for this relationship.')
+        try:
+            datetime.fromisoformat(since)
+        except ValueError:
+            invalid('Use the start date shown for this relationship.')
     elif action == 'open-book':
         fields(change, ('action', 'currency', 'calendar', 'effective', 'lines', 'payer', 'price', 'funding'))
         if not isinstance(change['currency'], str) or not re.fullmatch('[A-Z]{3}', change['currency']):
@@ -140,8 +152,10 @@ def dispatch(db, principal, req):
             return db.execute('SELECT webos_business.opening_quote(?,?,?,?)', (actor, sid, business, payer)).fetchone()[0]
         ref = identifier(req['reference'])
         validate_change(req['change'])
-        return db.execute('SELECT webos_business.change(?,?,?,?,?)',
-                          (actor, sid, business, ref, Jsonb(req['change']))).fetchone()[0]
+        command = 'SELECT webos_business.change(?,?,?,?,?)'
+        if req['change']['action'] == 'end-affiliation':
+            command = 'SELECT webos_business.end_affiliation(?,?,?,?,?)'
+        return db.execute(command, (actor, sid, business, ref, Jsonb(req['change']))).fetchone()[0]
     except psycopg.Error as error:
         if error.sqlstate in ('WB409', 'WB422'):
             raise BusinessCommandError(409 if error.sqlstate == 'WB409' else 422, error.diag.message_primary) from None
