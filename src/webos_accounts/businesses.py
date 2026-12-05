@@ -97,7 +97,7 @@ def validate_change(change):
         except ValueError:
             invalid('Use the start date shown for this relationship.')
     elif action == 'open-book':
-        fields(change, ('action', 'currency', 'calendar', 'effective', 'lines', 'payer', 'price', 'funding'))
+        fields(change, ('action', 'currency', 'calendar', 'effective', 'lines', 'payer', 'price', 'funding'), ('sponsorship',))
         if not isinstance(change['currency'], str) or not re.fullmatch('[A-Z]{3}', change['currency']):
             invalid('Enter a three-letter home currency code.')
         text(change['calendar'], 80)
@@ -109,6 +109,8 @@ def validate_change(change):
         if change['price'] != '1' or change['funding'] not in ('trial', 'regular'):
             invalid('Review the price and available funding wallet.')
         text(change['payer'], 64)
+        if 'sponsorship' in change:
+            identifier(change['sponsorship'])
         lines = change['lines']
         if not isinstance(lines, list) or not 2 <= len(lines) <= 100:
             invalid('Enter between two and one hundred opening accounts.')
@@ -149,6 +151,8 @@ def dispatch(db, principal, req):
             return {'active': business}
         if op == 'business-opening-quote':
             payer = text(req['payer'], 64)
+            if payer.startswith('sponsor:'):
+                identifier(payer.removeprefix('sponsor:'))
             return db.execute('SELECT webos_business.opening_quote(?,?,?,?)', (actor, sid, business, payer)).fetchone()[0]
         ref = identifier(req['reference'])
         validate_change(req['change'])
@@ -165,4 +169,50 @@ def dispatch(db, principal, req):
             raise BusinessCommandError(409, 'This workspace or assignment changed. Reopen it and check the current details.') from None
         if error.sqlstate in ('23514', '23502', '22003'):
             raise BusinessCommandError(422, 'Check the business details, dates and opening balances.') from None
+        raise
+
+
+def dispatch_sponsorship(db, principal, req):
+    actor, sid = principal.sub, principal.sid
+    if req['operation'] == 'sponsorship-list':
+        fields(req, ('resource', 'operation'))
+        return db.execute('SELECT webos_business.sponsorships(?,?)', (actor, sid)).fetchone()[0]
+
+    fields(req, ('resource', 'operation', 'reference', 'change'))
+    ref, change = identifier(req['reference']), req['change']
+    if not isinstance(change, dict):
+        invalid('Choose a sponsorship action.')
+    action = change.get('action')
+    if action == 'offer':
+        fields(change, ('action', 'beneficiary', 'cap', 'expiresAt', 'renewal'), ('payerBusiness', 'openingBusiness'))
+        username(change['beneficiary'])
+        if type(change['renewal']) is not bool:
+            invalid('Choose which services the sponsor will cover.')
+        for key in ('payerBusiness', 'openingBusiness'):
+            if key in change:
+                identifier(change[key])
+        cap = change['cap']
+        if not isinstance(cap, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', cap) or int(cap) > 9_000_000_000_000_000_000:
+            invalid('Enter a whole CC cap greater than zero.')
+        instant = change['expiresAt']
+        try:
+            if not isinstance(instant, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z', instant):
+                raise ValueError
+            datetime.fromisoformat(instant[:-1] + '+00:00')
+        except ValueError:
+            invalid('Choose a valid expiration date and time.')
+    elif action in ('accept', 'select', 'end'):
+        fields(change, ('action', 'agreement'))
+        identifier(change['agreement'])
+    elif action == 'self-pay':
+        fields(change, ('action',))
+    else:
+        invalid('Choose a supported sponsorship action.')
+    try:
+        return db.execute('SELECT webos_business.change_sponsorship(?,?,?,?)', (actor, sid, ref, Jsonb(change))).fetchone()[0]
+    except psycopg.Error as error:
+        status = {'WB409': 409, '23505': 409, 'WB422': 422, '42501': 403}.get(error.sqlstate)
+        if status is not None:
+            message = 'This sponsorship reference is already in use.' if error.sqlstate == '23505' else error.diag.message_primary
+            raise BusinessCommandError(status, message) from None
         raise

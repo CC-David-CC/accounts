@@ -39,6 +39,11 @@ class PostgresAccountManagement(AccountManagement):
                   WHERE n.nspname='webos_business' AND p.proname='catalog' AND p.pronargs=2
                     AND has_function_privilege(p.oid,'EXECUTE'))
             """).fetchone()
+            self.service_sponsorships, = db.execute("""
+                SELECT EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+                  WHERE n.nspname='webos_business' AND p.proname='sponsorships' AND p.pronargs=2
+                    AND has_function_privilege(p.oid,'EXECUTE'))
+            """).fetchone()
 
     def dispatch(self, principal, req):
         operation = req.get('operation')
@@ -48,10 +53,18 @@ class PostgresAccountManagement(AccountManagement):
             with self.transaction() as db:
                 self.authorize(db, principal)
                 return businesses.dispatch(db, principal, req)
+        if operation in ('sponsorship-list', 'sponsorship-change'):
+            if not self.service_sponsorships:
+                raise ManagementError('Service sponsorships are unavailable.')
+            with self.transaction() as db:
+                self.authorize(db, principal)
+                return businesses.dispatch_sponsorship(db, principal, req)
         if operation != 'renewal-status' or self.renewal_status is None:
             result = super().dispatch(principal, req)
             if operation == 'self' and self.business_workspaces:
                 result['businessWorkspaces'] = True
+                if self.service_sponsorships:
+                    result['serviceSponsorships'] = True
             return result
         if set(req) != {'resource', 'operation'}:
             raise ManagementError('Unknown account operation')
