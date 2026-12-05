@@ -184,9 +184,9 @@ def dispatch_sponsorship(db, principal, req):
         invalid('Choose a sponsorship action.')
     action = change.get('action')
     if action == 'offer':
-        fields(change, ('action', 'beneficiary', 'cap', 'expiresAt', 'renewal'), ('payerBusiness', 'openingBusiness', 'outsideMail'))
+        fields(change, ('action', 'beneficiary', 'cap', 'expiresAt', 'renewal'), ('payerBusiness', 'openingBusiness'))
         username(change['beneficiary'])
-        if type(change['renewal']) is not bool or ('outsideMail' in change and type(change['outsideMail']) is not bool):
+        if type(change['renewal']) is not bool:
             invalid('Choose which services the sponsor will cover.')
         for key in ('payerBusiness', 'openingBusiness'):
             if key in change:
