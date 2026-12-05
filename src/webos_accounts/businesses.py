@@ -60,8 +60,10 @@ def validate_change(change):
     elif action == 'invite':
         kind = change.get('kind')
         extra = ('scope', 'assignment') if kind == 'appointment' else ('assignment',) if kind == 'affiliation' else ()
-        fields(change, ('action', 'recipient', 'kind', *extra))
+        fields(change, ('action', 'recipient', 'kind', *extra), ('handoverDelivery',) if kind == 'successor' else ())
         username(change['recipient'])
+        if 'handoverDelivery' in change:
+            identifier(change['handoverDelivery'])
         if kind == 'appointment':
             identifier(change['scope'])
             if change['assignment'] not in duties:
@@ -156,6 +158,9 @@ def dispatch(db, principal, req):
             return db.execute('SELECT webos_business.opening_quote(?,?,?,?)', (actor, sid, business, payer)).fetchone()[0]
         ref = identifier(req['reference'])
         validate_change(req['change'])
+        if 'handoverDelivery' in req['change'] and not db.execute(
+                "SELECT to_regclass('webos_business.succession_packet') IS NOT NULL").fetchone()[0]:
+            raise BusinessCommandError(409, 'Records handovers are unavailable for this workspace.')
         command = 'SELECT webos_business.change(?,?,?,?,?)'
         if req['change']['action'] == 'end-affiliation':
             command = 'SELECT webos_business.end_affiliation(?,?,?,?,?)'
