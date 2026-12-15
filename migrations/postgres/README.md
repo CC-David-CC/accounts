@@ -97,3 +97,9 @@ granting login or password access. Account Management can inspect applied
 settings. The worker serializes with management and retirement. The separate
 mail receipt is committed after the provider acknowledges withdrawal.
 Run `tests/postgres_mail_control.psql` with the scoped mail and management roles.
+
+### New signup grant
+
+Install Ledger 012 before 018. Existing offers keep their 10,000 CC grant. The next replacement offer requires the signed Treasury workflow and a review of 100,000 trial CC. The offer published at registration determines the enrollment amount, even if grant completion is delayed. A stale registration must refresh its offer. No additional credit is granted to existing accounts.
+
+Deploy the offer-aware Ledger client and gateway before changing the offer. Keep the current period and recovery settings unless a separate policy change was approved. Confirm the public signup amount and welcome grant agree after publication. Preserve the enrollment table and historical offers across rollbacks.
