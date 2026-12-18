@@ -103,3 +103,7 @@ Run `tests/postgres_mail_control.psql` with the scoped mail and management roles
 Install Ledger 012 before 018. Existing offers keep their 10,000 CC grant. The next replacement offer requires the signed Treasury workflow and a review of 100,000 trial CC. The offer published at registration determines the enrollment amount, even if grant completion is delayed. A stale registration must refresh its offer. No additional credit is granted to existing accounts.
 
 Deploy the offer-aware Ledger client and gateway before changing the offer. Keep the current period and recovery settings unless a separate policy change was approved. Confirm the public signup amount and welcome grant agree after publication. Preserve the enrollment table and historical offers across rollbacks.
+
+### Raise the grant for future accounts
+
+After 018, install Ledger 013 and the matching Ledger gateway, then apply 019. The current offer stays in force. The next proposal is 10,000,000 trial CC. In Ledger, the signed-in Treasury operator reviews the proposed amount, period count, renewal reserve and recovery days before publishing. An old registration form must refresh to accept the new offer. A pending signup that already accepted the earlier offer keeps its original amount, as does a retry of a posted grant. Do not update previous offers or balances. Keep both expanded constraints for historical enrollments.
